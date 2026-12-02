@@ -647,36 +647,76 @@ function buildFilename(settings, meta, item, index, isThumbnail = false) {
   return sub ? `${sub}/${file}` : file;
 }
 
+function hasVideoMedia(rec) {
+  return Boolean(rec?.media?.some((m) => m.kind === "video" || m.kind === "gif"));
+}
+
+function pickBetterRecord(current, candidate, domExpectsVideo) {
+  if (!candidate || !Array.isArray(candidate.media) || candidate.media.length === 0) {
+    return current;
+  }
+  if (!current || !Array.isArray(current.media) || current.media.length === 0) {
+    return candidate;
+  }
+  const curHasVideo = hasVideoMedia(current);
+  const candHasVideo = hasVideoMedia(candidate);
+  if (domExpectsVideo && candHasVideo !== curHasVideo) {
+    return candHasVideo ? candidate : current;
+  }
+  if (candidate.media.length > current.media.length) {
+    return {
+      ...candidate,
+      screenName: candidate.screenName || current.screenName || "",
+      createdAt: candidate.createdAt || current.createdAt || ""
+    };
+  }
+  return current;
+}
+
 async function handleDownloadTweet(payload) {
   const { tweetId, account, mediaHints } = payload || {};
   const settings = await getSettings();
 
   let record = tweetId ? getLru(tweetCache, tweetId) : null;
 
-  // Check if DOM hints indicate a video that isn't resolved in cache yet
   const domExpectsVideo =
     Array.isArray(mediaHints?.videoPosters) && mediaHints.videoPosters.length > 0;
-  const cacheHasVideo = record?.media?.some((m) => m.kind === "video" || m.kind === "gif");
+  const expectedCount = Math.max(
+    Number(mediaHints?.expectedCount || 0),
+    Array.isArray(mediaHints?.photos) ? mediaHints.photos.length : 0
+  );
+  const cacheHasVideo = hasVideoMedia(record);
+  const cacheIncomplete =
+    !record ||
+    (domExpectsVideo && !cacheHasVideo) ||
+    (expectedCount > 0 && record.media.length < expectedCount);
 
-  if (!record || (domExpectsVideo && !cacheHasVideo)) {
-    const posterResolved = resolveFromDomHints(tweetId, account, mediaHints);
-    if (posterResolved && (!domExpectsVideo || posterResolved.media.some((m) => m.kind === "video" || m.kind === "gif"))) {
-      record = posterResolved;
+  if (cacheIncomplete) {
+    const domResolved = resolveFromDomHints(tweetId, account, mediaHints);
+    const domVideoComplete =
+      domExpectsVideo &&
+      hasVideoMedia(domResolved) &&
+      domResolved.media.length >= expectedCount;
+
+    if (domVideoComplete) {
+      record = pickBetterRecord(record, domResolved, domExpectsVideo);
     } else if (tweetId) {
       try {
         const synd = await fetchFromSyndication(tweetId);
-        if (synd && synd.media.length > 0) {
-          record = synd;
-        }
+        record = pickBetterRecord(record, synd, domExpectsVideo);
       } catch (err) {
         console.warn("[XMD] Syndication lookup failed:", err);
       }
     }
-  }
 
-  // Final DOM fallback (handles protected/private image tweets if not in network cache)
-  if (!record || record.media.length === 0) {
-    record = resolveFromDomHints(tweetId, account, mediaHints);
+    // Final DOM fallback (handles protected/private tweets or incomplete API responses)
+    if (
+      !record ||
+      record.media.length === 0 ||
+      (expectedCount > 0 && record.media.length < expectedCount)
+    ) {
+      record = pickBetterRecord(record, domResolved, domExpectsVideo);
+    }
   }
 
   if (!record || record.media.length === 0) {
@@ -696,26 +736,50 @@ async function handleDownloadTweet(payload) {
   };
 
   const downloadIds = [];
+  let failedCount = 0;
+  let lastError = "";
   for (let i = 0; i < record.media.length; i++) {
     const item = record.media[i];
     const filename = buildFilename(settings, finalMeta, item, i + 1, false);
-    const id = await browser.downloads.download({
-      url: item.url,
-      filename,
-      saveAs: false,
-      conflictAction: "uniquify"
-    });
-    downloadIds.push(id);
-
-    if (settings.downloadVideoThumbnail && (item.kind === "video" || item.kind === "gif") && item.thumbnailUrl) {
-      const thumbFilename = buildFilename(settings, finalMeta, item, i + 1, true);
-      await browser.downloads.download({
-        url: item.thumbnailUrl,
-        filename: thumbFilename,
+    try {
+      const id = await browser.downloads.download({
+        url: item.url,
+        filename,
         saveAs: false,
         conflictAction: "uniquify"
       });
+      downloadIds.push(id);
+    } catch (err) {
+      failedCount += 1;
+      lastError = err?.message || "Download failed.";
+      console.warn("[XMD] Failed downloading media item:", item.url, err);
     }
+
+    if (settings.downloadVideoThumbnail && (item.kind === "video" || item.kind === "gif") && item.thumbnailUrl) {
+      const thumbFilename = buildFilename(settings, finalMeta, item, i + 1, true);
+      try {
+        await browser.downloads.download({
+          url: item.thumbnailUrl,
+          filename: thumbFilename,
+          saveAs: false,
+          conflictAction: "uniquify"
+        });
+      } catch (err) {
+        console.warn("[XMD] Failed downloading thumbnail:", item.thumbnailUrl, err);
+      }
+    }
+  }
+
+  if (downloadIds.length === 0) {
+    return { ok: false, error: lastError || "Could not start downloads." };
+  }
+
+  if (failedCount > 0) {
+    return {
+      ok: false,
+      count: downloadIds.length,
+      error: `Downloaded ${downloadIds.length} of ${record.media.length} files (${failedCount} failed).`
+    };
   }
 
   await markTweetsDownloaded([finalMeta.tweetId, tweetId]);

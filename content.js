@@ -2,6 +2,8 @@
 
 (() => {
   const BTN_MARKER_CLASS = "xmd-dl-wrap";
+  const DEFAULT_PILL_CLASS =
+    "x-engagement-pill h-9 px-2.5 [&>:first-child]:size-[18.75px] before:bg-brand/10";
   const STATUS_PATH_RE = /^\/([A-Za-z0-9_]+)\/status\/(\d+)(?:\/(photo|video)\/\d+)?/;
 
   let includeQuotedMedia = false;
@@ -226,16 +228,28 @@
     const photos = [];
     const videoPosters = [];
     const directVideos = [];
+    const mediaPaths = new Set();
+    let slideCount = 0;
     let hasMedia = false;
+    const isDialogScope = scopeRoot?.getAttribute?.("role") === "dialog";
 
     function visit(node, inNestedCard) {
       if (!node || node.nodeType !== Node.ELEMENT_NODE) return;
+
+      // In a Media Viewer dialog, skip sidebar <article> posts/replies so only the viewer pane is scanned.
+      if (isDialogScope && node !== scopeRoot && node.tagName === "ARTICLE") {
+        return;
+      }
 
       const nextNested =
         inNestedCard || (node !== scopeRoot && node.getAttribute?.("role") === "link");
 
       if (nextNested && !allowQuoted) {
         return;
+      }
+
+      if (isDialogScope && node.getAttribute?.("role") === "listitem") {
+        slideCount += 1;
       }
 
       const tag = node.tagName;
@@ -253,8 +267,10 @@
         });
       } else if (tag === "A") {
         const href = node.getAttribute("href") || "";
-        if (/\/status\/\d+\/(?:photo|video)\/\d+/.test(href)) {
+        const m = href.match(/\/status\/\d+\/(?:photo|video)\/\d+/);
+        if (m) {
           hasMedia = true;
+          mediaPaths.add(m[0]);
         }
       } else if (tag === "IMG") {
         const src = node.currentSrc || node.getAttribute("src") || "";
@@ -278,17 +294,94 @@
       visit(scopeRoot, false);
     }
 
+    const uniquePhotos = [...new Set(photos)];
+    const uniquePosters = [...new Set(videoPosters)];
+    const uniqueVideos = [...new Set(directVideos)];
+    const expectedCount = Math.max(
+      mediaPaths.size,
+      isDialogScope ? slideCount : 0,
+      uniquePhotos.length + uniquePosters.length + uniqueVideos.length
+    );
+
     return {
       hasMedia,
       mediaHints: {
-        photos: [...new Set(photos)],
-        videoPosters: [...new Set(videoPosters)],
-        directVideos: [...new Set(directVideos)]
+        photos: uniquePhotos,
+        videoPosters: uniquePosters,
+        directVideos: uniqueVideos,
+        expectedCount
       }
     };
   }
 
-  function buildDownloadButton(scopeRoot) {
+  function gatherMediaHintsForClick(scopeRoot, mediaScopeRoot, tweetId) {
+    const effectiveMediaRoot = mediaScopeRoot || scopeRoot;
+    const { mediaHints } = collectMediaInfo(
+      effectiveMediaRoot,
+      mediaScopeRoot ? true : includeQuotedMedia
+    );
+
+    // If clicked from a Media Viewer dialog (whose carousel virtualizes off-screen slides),
+    // also merge hints from any matching <article> on the page for protected-tweet fallback.
+    if (
+      tweetId &&
+      (effectiveMediaRoot?.getAttribute?.("role") === "dialog" ||
+        scopeRoot?.closest?.('[role="dialog"]'))
+    ) {
+      const photos = new Set(mediaHints.photos);
+      const videoPosters = new Set(mediaHints.videoPosters);
+      const directVideos = new Set(mediaHints.directVideos);
+      let expectedCount = mediaHints.expectedCount || 0;
+
+      for (const art of document.querySelectorAll("article")) {
+        if (art === scopeRoot) continue;
+        if (extractTweetMeta(art).tweetId !== tweetId) continue;
+        const extra = collectMediaInfo(art, includeQuotedMedia).mediaHints;
+        extra.photos.forEach((p) => photos.add(p));
+        extra.videoPosters.forEach((p) => videoPosters.add(p));
+        extra.directVideos.forEach((v) => directVideos.add(v));
+        expectedCount = Math.max(expectedCount, extra.expectedCount || 0);
+      }
+
+      return {
+        photos: [...photos],
+        videoPosters: [...videoPosters],
+        directVideos: [...directVideos],
+        expectedCount
+      };
+    }
+
+    return mediaHints;
+  }
+
+  function getActionBarAnchors(group) {
+    if (!group) return null;
+    const bookmarkAction =
+      group.querySelector('[data-engagement-action="bookmark"]') ||
+      group.querySelector('[data-testid="bookmark"]') ||
+      group.querySelector('button[aria-label*="Bookmark" i]');
+    const shareAction =
+      group.querySelector('[data-engagement-action="share"]') ||
+      group.querySelector('button[aria-label*="Share" i]');
+    if (!bookmarkAction && !shareAction) return null;
+    return { bookmarkAction, shareAction };
+  }
+
+  function getSiblingPillClass(anchors) {
+    const sharePill = anchors?.shareAction?.querySelector?.(".x-engagement-pill");
+    if (sharePill?.className) return sharePill.className;
+
+    const bookmarkEl = anchors?.bookmarkAction;
+    const bookmarkPill =
+      bookmarkEl?.querySelector?.(".x-engagement-pill") ||
+      (bookmarkEl?.classList?.contains("x-engagement-pill") ? bookmarkEl : null);
+    if (bookmarkPill?.className) return bookmarkPill.className;
+
+    return DEFAULT_PILL_CLASS;
+  }
+
+  function buildDownloadButton(scopeRoot, options = {}) {
+    const { pillClass, mediaScopeRoot } = options;
     const initialMeta = extractTweetMeta(scopeRoot);
     const wrap = document.createElement("div");
     wrap.className = BTN_MARKER_CLASS;
@@ -300,8 +393,7 @@
     btn.dataset.xmdTweetId = initialMeta.tweetId || "";
 
     const pill = document.createElement("span");
-    pill.className =
-      "x-engagement-pill h-9 px-2.5 [&>:first-child]:size-[18.75px] before:bg-brand/10";
+    pill.className = pillClass || DEFAULT_PILL_CLASS;
     btn.appendChild(pill);
     wrap.appendChild(btn);
 
@@ -321,7 +413,7 @@
 
       const meta = extractTweetMeta(scopeRoot);
       if (meta.tweetId) btn.dataset.xmdTweetId = meta.tweetId;
-      const { mediaHints } = collectMediaInfo(scopeRoot, includeQuotedMedia);
+      const mediaHints = gatherMediaHintsForClick(scopeRoot, mediaScopeRoot, meta.tweetId);
 
       setButtonState(btn, "loading");
 
@@ -369,19 +461,19 @@
   }
 
   /**
-   * Insert the download button right next to the Bookmark button inside `group`.
+   * Insert the download button right next to the Bookmark button (or before Share) inside `group`.
    */
-  function injectIntoActionBar(scopeRoot, group) {
+  function injectIntoActionBar(scopeRoot, group, options = {}) {
     if (!group || group.querySelector(`.${BTN_MARKER_CLASS}`)) return;
 
-    const bookmarkAction =
-      group.querySelector('[data-engagement-action="bookmark"]') ||
-      group.querySelector('button[aria-label*="Bookmark" i]');
-    const shareAction =
-      group.querySelector('[data-engagement-action="share"]') ||
-      group.querySelector('button[aria-label*="Share" i]');
+    const anchors = options.anchors || getActionBarAnchors(group);
+    if (!anchors) return;
 
-    const wrap = buildDownloadButton(scopeRoot);
+    const { bookmarkAction, shareAction } = anchors;
+    const wrap = buildDownloadButton(scopeRoot, {
+      pillClass: getSiblingPillClass(anchors),
+      mediaScopeRoot: options.mediaScopeRoot
+    });
 
     if (shareAction && shareAction.parentElement) {
       const rightTray = shareAction.parentElement;
@@ -402,14 +494,18 @@
 
     if (bookmarkAction && bookmarkAction.parentElement) {
       bookmarkAction.parentElement.insertAdjacentElement("afterend", wrap);
-      return;
     }
-
-    group.appendChild(wrap);
   }
 
-  function syncExistingButton(scopeRoot, existingBtn) {
+  function syncExistingButton(scopeRoot, existingBtn, anchors) {
     if (!existingBtn) return;
+    if (anchors) {
+      const pill = existingBtn.querySelector(".x-engagement-pill");
+      const targetPillClass = getSiblingPillClass(anchors);
+      if (pill && pill.className !== targetPillClass) {
+        pill.className = targetPillClass;
+      }
+    }
     const st = existingBtn.dataset.xmdState;
     if (st === "loading" || st === "done" || st === "error") return;
     const meta = extractTweetMeta(scopeRoot);
@@ -424,14 +520,21 @@
   }
 
   function processAllTweets() {
-    // 1. Standard timeline / profile / status <article> posts
+    const locMatch = window.location.pathname.match(STATUS_PATH_RE);
+    const modalTweetId = locMatch && locMatch[3] ? locMatch[2] : "";
+
+    // 1. Standard timeline / profile / status <article> posts (and Media Viewer sidebar focal <article>)
     const articles = document.querySelectorAll("article");
     for (const article of articles) {
       const groups = article.querySelectorAll('[role="group"]');
       let mainGroup = null;
+      let anchors = null;
       for (const g of groups) {
-        if (g.closest("article") === article) {
+        if (g.closest("article") !== article) continue;
+        const candidateAnchors = getActionBarAnchors(g);
+        if (candidateAnchors) {
           mainGroup = g;
+          anchors = candidateAnchors;
           break;
         }
       }
@@ -439,34 +542,53 @@
 
       const existing = mainGroup.querySelector(`.${BTN_MARKER_CLASS} .xmd-dl-btn`);
       if (existing) {
-        syncExistingButton(article, existing);
+        syncExistingButton(article, existing, anchors);
         continue;
       }
 
-      const { hasMedia } = collectMediaInfo(article, includeQuotedMedia);
+      let { hasMedia } = collectMediaInfo(article, includeQuotedMedia);
+      let mediaScopeRoot = null;
+      if (!hasMedia && modalTweetId) {
+        const parentDialog = article.closest('[role="dialog"]');
+        if (parentDialog) {
+          const articleMeta = extractTweetMeta(article);
+          if (articleMeta.tweetId === modalTweetId) {
+            hasMedia = true;
+            mediaScopeRoot = parentDialog;
+          }
+        }
+      }
       if (!hasMedia) continue;
 
-      injectIntoActionBar(article, mainGroup);
+      injectIntoActionBar(article, mainGroup, { anchors, mediaScopeRoot });
     }
 
-    // 2. Photo/Media Lightbox Modal ([role="dialog"]) action bar outside <article>
+    // 2. Photo/Media Lightbox Modal ([role="dialog"]) action bar(s) outside <article>
     const dialogs = document.querySelectorAll('[role="dialog"]');
     for (const dialog of dialogs) {
-      const group = dialog.querySelector('[role="group"]');
-      if (!group || group.closest("article")) {
-        continue;
-      }
-      const existing = group.querySelector(`.${BTN_MARKER_CLASS} .xmd-dl-btn`);
-      if (existing) {
-        syncExistingButton(dialog, existing);
-        continue;
-      }
-      const hasMedia =
-        /\/status\/\d+\/(?:photo|video)\/\d+/.test(window.location.pathname) ||
-        collectMediaInfo(dialog, true).hasMedia;
-      if (!hasMedia) continue;
+      const groups = dialog.querySelectorAll('[role="group"]');
+      let hasDialogMedia = null;
 
-      injectIntoActionBar(dialog, group);
+      for (const group of groups) {
+        if (group.closest("article")) continue;
+
+        const anchors = getActionBarAnchors(group);
+        if (!anchors) continue;
+
+        const existing = group.querySelector(`.${BTN_MARKER_CLASS} .xmd-dl-btn`);
+        if (existing) {
+          syncExistingButton(dialog, existing, anchors);
+          continue;
+        }
+
+        if (hasDialogMedia === null) {
+          hasDialogMedia =
+            Boolean(modalTweetId) || collectMediaInfo(dialog, true).hasMedia;
+        }
+        if (!hasDialogMedia) continue;
+
+        injectIntoActionBar(dialog, group, { anchors });
+      }
     }
   }
 
