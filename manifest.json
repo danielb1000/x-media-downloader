@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "X Media Downloader",
+  "version": "1.0.0",
+  "description": "Adds a native-style download button next to Bookmark on X (Twitter) to save original images, GIFs, and videos.",
+  "icons": {
+    "48": "icons/icon_48.png",
+    "128": "icons/icon_128.png"
+  },
+  "action": {
+    "default_title": "X Media Downloader",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon_48.png",
+      "128": "icons/icon_128.png"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "storage",
+    "webRequest",
+    "webRequestBlocking",
+    "webRequestFilterResponse"
+  ],
+  "host_permissions": [
+    "*://x.com/*",
+    "*://*.x.com/*",
+    "*://twitter.com/*",
+    "*://*.twitter.com/*",
+    "*://pbs.twimg.com/*",
+    "*://video.twimg.com/*",
+    "*://cdn.syndication.twimg.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://x.com/*",
+        "*://mobile.x.com/*",
+        "*://twitter.com/*",
+        "*://mobile.twitter.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "xmediadownloader@daniel.personal",
+      "strict_min_version": "127.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}

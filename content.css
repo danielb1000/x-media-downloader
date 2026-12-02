@@ -1,0 +1,82 @@
+/* Fallback & state styles for X Media Downloader button */
+.xmd-dl-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.xmd-dl-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  color: inherit;
+  outline: none;
+}
+
+.xmd-dl-btn[data-xmd-state="loading"] {
+  cursor: wait;
+  opacity: 0.85;
+}
+
+.xmd-dl-btn[data-xmd-state="done"] {
+  color: #00ba7c !important;
+}
+
+.xmd-dl-btn[data-xmd-state="downloaded"] {
+  color: #f1b91a !important;
+}
+
+.xmd-dl-btn[data-xmd-state="downloaded"]:hover {
+  color: #f5c842 !important;
+}
+
+.xmd-dl-btn[data-xmd-state="error"] {
+  color: #f4212e !important;
+}
+
+@keyframes xmd-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.xmd-spinner {
+  animation: xmd-spin 0.85s linear infinite;
+}
+
+.xmd-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147483647;
+  max-width: 340px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 20, 25, 0.94);
+  color: #f7f9f9;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.xmd-toast.xmd-toast-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.xmd-toast.xmd-toast-error {
+  border-color: rgba(244, 33, 46, 0.55);
+}
