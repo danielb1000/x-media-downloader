@@ -251,16 +251,26 @@ function extractScreenNameFromObj(obj) {
   );
 }
 
+const MAX_JSON_WALK_NODES = 150000;
+
 /**
  * Recursively walk any JSON object from X's API / SSR / Relay responses and
  * index tweet media by tweetId and poster mediaKey.
  */
-function walkJsonForTweets(node, ctx = { tweetId: "", screenName: "", createdAt: "" }, depth = 0) {
+function walkJsonForTweets(
+  node,
+  ctx = { tweetId: "", screenName: "", createdAt: "" },
+  depth = 0,
+  walkState = { visited: 0 }
+) {
   if (!node || typeof node !== "object" || depth > 40) return;
+  if (walkState.visited >= MAX_JSON_WALK_NODES) return;
+  walkState.visited += 1;
 
   if (Array.isArray(node)) {
     for (let i = 0; i < node.length; i++) {
-      walkJsonForTweets(node[i], ctx, depth + 1);
+      if (walkState.visited >= MAX_JSON_WALK_NODES) return;
+      walkJsonForTweets(node[i], ctx, depth + 1, walkState);
     }
     return;
   }
@@ -325,11 +335,12 @@ function walkJsonForTweets(node, ctx = { tweetId: "", screenName: "", createdAt:
 
   const keys = Object.keys(node);
   for (let i = 0; i < keys.length; i++) {
+    if (walkState.visited >= MAX_JSON_WALK_NODES) return;
     const k = keys[i];
     if (k === "variants" || k === "sizes" || k === "features") continue;
     const val = node[k];
     if (val && typeof val === "object") {
-      walkJsonForTweets(val, nextCtx, depth + 1);
+      walkJsonForTweets(val, nextCtx, depth + 1, walkState);
     }
   }
 }
@@ -423,10 +434,16 @@ function extractFromResponseText(text) {
   }
 }
 
+const SKIP_INTERCEPT_URL_RE =
+  /\/(?:jot|scribe|live_pipeline|badge_count|hashflags|typing_indicator|client_event|dm\/)/i;
+
 // Intercept X/Twitter responses at the network level (works for SSR HTML, GraphQL, Relay, TanStack)
 browser.webRequest.onHeadersReceived.addListener(
   (details) => {
     try {
+      if (details.statusCode < 200 || details.statusCode >= 300) return {};
+      if (details.url && SKIP_INTERCEPT_URL_RE.test(details.url)) return {};
+
       const headers = details.responseHeaders || [];
       const ctHeader = headers.find((h) => h.name.toLowerCase() === "content-type");
       const ct = (ctHeader?.value || "").toLowerCase();
@@ -440,6 +457,12 @@ browser.webRequest.onHeadersReceived.addListener(
 
       if (!shouldInspect) return {};
 
+      const clHeader = headers.find((h) => h.name.toLowerCase() === "content-length");
+      const contentLength = clHeader ? Number(clHeader.value) : 0;
+      if (Number.isFinite(contentLength) && contentLength > MAX_CAPTURE_BYTES) {
+        return {};
+      }
+
       const filter = browser.webRequest.filterResponseData(details.requestId);
       const decoder = new TextDecoder("utf-8", { fatal: false });
       let totalBytes = 0;
@@ -448,31 +471,43 @@ browser.webRequest.onHeadersReceived.addListener(
 
       filter.ondata = (event) => {
         filter.write(event.data);
-        if (!overflowed) {
-          totalBytes += event.data.byteLength;
-          if (totalBytes <= MAX_CAPTURE_BYTES) {
-            textChunks.push(decoder.decode(event.data, { stream: true }));
-          } else {
-            overflowed = true;
-            textChunks.length = 0;
+        if (overflowed) return;
+        totalBytes += event.data.byteLength;
+        if (totalBytes <= MAX_CAPTURE_BYTES) {
+          textChunks.push(decoder.decode(event.data, { stream: true }));
+        } else {
+          overflowed = true;
+          textChunks.length = 0;
+          try {
+            filter.disconnect();
+          } catch {
+            // ignore
           }
         }
       };
 
       filter.onstop = () => {
-        filter.disconnect();
+        try {
+          filter.disconnect();
+        } catch {
+          // ignore
+        }
         if (!overflowed && textChunks.length > 0) {
           textChunks.push(decoder.decode());
           const fullText = textChunks.join("");
-          try {
-            extractFromResponseText(fullText);
-          } catch (err) {
-            console.warn("[XMD] Failed parsing response:", err);
-          }
+          textChunks.length = 0;
+          setTimeout(() => {
+            try {
+              extractFromResponseText(fullText);
+            } catch (err) {
+              console.warn("[XMD] Failed parsing response:", err);
+            }
+          }, 0);
         }
       };
 
       filter.onerror = () => {
+        textChunks.length = 0;
         try {
           filter.disconnect();
         } catch {
@@ -491,7 +526,7 @@ browser.webRequest.onHeadersReceived.addListener(
       "https://twitter.com/*",
       "https://*.twitter.com/*"
     ],
-    types: ["main_frame", "sub_frame", "xmlhttprequest"]
+    types: ["main_frame", "xmlhttprequest"]
   },
   ["blocking", "responseHeaders"]
 );

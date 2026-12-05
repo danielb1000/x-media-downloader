@@ -592,17 +592,52 @@
     }
   }
 
-  function scheduleScan() {
-    if (scanScheduled) return;
-    scanScheduled = true;
-    requestAnimationFrame(() => {
-      scanScheduled = false;
-      processAllTweets();
-    });
+  const SCAN_THROTTLE_MS = 150;
+  let scanTimer = null;
+
+  function isOwnUiNode(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+    return Boolean(
+      node.id === "xmd-toast" ||
+        node.classList?.contains(BTN_MARKER_CLASS) ||
+        node.closest?.(`.${BTN_MARKER_CLASS}, #xmd-toast`)
+    );
   }
 
-  const observer = new MutationObserver(() => {
-    scheduleScan();
+  function hasRelevantMutation(mutations) {
+    for (const m of mutations) {
+      if (isOwnUiNode(m.target)) continue;
+      if (m.addedNodes) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === Node.ELEMENT_NODE && !isOwnUiNode(n)) return true;
+        }
+      }
+      if (m.removedNodes) {
+        for (const n of m.removedNodes) {
+          if (n.nodeType === Node.ELEMENT_NODE && !isOwnUiNode(n)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function scheduleScan() {
+    if (scanScheduled || scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      if (scanScheduled) return;
+      scanScheduled = true;
+      requestAnimationFrame(() => {
+        scanScheduled = false;
+        processAllTweets();
+      });
+    }, SCAN_THROTTLE_MS);
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    if (hasRelevantMutation(mutations)) {
+      scheduleScan();
+    }
   });
 
   if (document.body) {
